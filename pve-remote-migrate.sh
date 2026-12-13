@@ -7,7 +7,7 @@
 # https://github.com/fahry2708/pve-remote-migrate
 set -uo pipefail
 
-VERSION="1.0.2"
+VERSION="1.0.3"
 
 # ---------- default ----------
 TARGET=""            # IP/hostname node tujuan
@@ -57,6 +57,8 @@ Opsi:
       --delete-source      hapus VM di node asal setelah sukses
                            (default: disimpan, dimatikan & terkunci 'migrate')
       --no-start           jangan start VM di tujuan setelah migrasi
+      --start              start VM di tujuan walaupun di asal sudah mati
+                           (default: hanya start kalau tadinya running)
       --force-stop         'qm stop' kalau shutdown gagal/timeout
       --shutdown-timeout N detik menunggu shutdown (default 180)
       --agent-timeout N    detik menunggu guest agent (default 180)
@@ -89,6 +91,7 @@ while [ $# -gt 0 ]; do
     --online) ONLINE=1; shift ;;
     --delete-source) DELETE_SOURCE=1; shift ;;
     --no-start) START_TARGET=0; shift ;;
+    --start) START_TARGET=2; shift ;;
     --force-stop) FORCE_STOP=1; shift ;;
     --shutdown-timeout) SHUTDOWN_TIMEOUT="$2"; shift 2 ;;
     --agent-timeout) AGENT_TIMEOUT="$2"; shift 2 ;;
@@ -252,7 +255,7 @@ done
 [ "$DRY_RUN" = 0 ] || { log "dry-run selesai, semua pengecekan OK"; exit 0; }
 
 # ---------- migrasi ----------
-RESULT=()
+RESULT=(); MIGRATED=(); FAILED=0
 for ID in "${VMIDS[@]}"; do
   CONF=$(qm config "$ID")
   NAME=$(echo "$CONF" | sed -n 's/^name: //p')
@@ -265,7 +268,11 @@ for ID in "${VMIDS[@]}"; do
     log "[$ID] shutdown (timeout ${SHUTDOWN_TIMEOUT}s)"
     if ! qm shutdown "$ID" --timeout "$SHUTDOWN_TIMEOUT"; then
       if [ "$FORCE_STOP" = 1 ]; then log "[$ID] shutdown gagal → qm stop"; qm stop "$ID"
-      else log "[$ID] shutdown gagal, dilewati (pakai --force-stop)"; RESULT+=("$ID $NAME: GAGAL shutdown"); continue; fi
+      else
+        log "[$ID] shutdown gagal/timeout, VM dibiarkan jalan di asal. Pilihan: matikan dari dalam OS lalu ulangi,"
+        log "[$ID]   --online (live, kalau CPU kompatibel), atau --force-stop (paksa, berisiko untuk Windows)"
+        RESULT+=("$ID $NAME: GAGAL shutdown (VM tetap jalan di asal)"); FAILED=1; continue
+      fi
     fi
   fi
 
@@ -283,26 +290,35 @@ for ID in "${VMIDS[@]}"; do
     if [ "$WAS_RUNNING" = 1 ] && [ "$ONLINE" = 0 ] && qm config "$ID" >/dev/null 2>&1; then
       qm unlock "$ID" 2>/dev/null; log "[$ID] start lagi di node asal"; qm start "$ID"
     fi
-    RESULT+=("$ID $NAME: GAGAL migrasi, berhenti"); break
+    RESULT+=("$ID $NAME: GAGAL migrasi, berhenti"); FAILED=1; break
   fi
 
-  STATE="dipindah"
-  if [ "$START_TARGET" = 1 ] && [ "$ONLINE" = 0 ] && [ "$WAS_RUNNING" = 1 ]; then
+  STATE="dipindah (mati)"
+  [ "$ONLINE" = 1 ] && [ "$WAS_RUNNING" = 1 ] && STATE="running (live migration)"
+  DO_START=0
+  if [ "$ONLINE" = 0 ] || [ "$WAS_RUNNING" = 0 ]; then
+    { [ "$START_TARGET" = 1 ] && [ "$WAS_RUNNING" = 1 ]; } || [ "$START_TARGET" = 2 ] && DO_START=1
+  fi
+  if [ "$DO_START" = 1 ]; then
     log "[$ID] start di tujuan"
     api POST "/nodes/$TARGET_NODE/qemu/$ID/status/start" >/dev/null
-    STATE="running, agent BELUM respon"
-    if [ "$HAS_AGENT" = 1 ]; then
-      for ((i=0; i<AGENT_TIMEOUT; i+=5)); do
-        sleep 5
-        if api POST "/nodes/$TARGET_NODE/qemu/$ID/agent/ping" | grep -q '"result"'; then
-          STATE="running, agent OK ($((i+5))s)"; break
+    sleep 10
+    if ! api GET "/nodes/$TARGET_NODE/qemu/$ID/status/current" | grep -q '"status":"running"'; then
+      STATE="TIDAK running setelah start, cek manual"; FAILED=1
+    elif [ "$HAS_AGENT" = 1 ]; then
+      STATE="running, agent tidak respon (belum terpasang di guest?)"
+      END=$(( $(date +%s) + AGENT_TIMEOUT ))
+      while [ "$(date +%s)" -lt "$END" ]; do
+        if curl -sk --max-time 10 -X POST -H "$AUTH" "$API/nodes/$TARGET_NODE/qemu/$ID/agent/ping" | grep -q '"result"'; then
+          STATE="running, agent OK"; break
         fi
+        sleep 5
       done
     else
-      sleep 10; api GET "/nodes/$TARGET_NODE/qemu/$ID/status/current" | grep -q '"status":"running"' \
-        && STATE="running (tanpa guest agent)" || STATE="TIDAK running, cek manual"
+      STATE="running (tanpa guest agent)"
     fi
   fi
+  MIGRATED+=("$ID")
   DUR=$(( $(date +%s) - T0 ))
   log "[$ID] selesai dalam $((DUR/60))m$((DUR%60))s — $STATE"
   RESULT+=("$ID $NAME: OK $((DUR/60))m$((DUR%60))s — $STATE")
@@ -310,7 +326,8 @@ done
 
 log "========== RINGKASAN =========="
 for r in "${RESULT[@]}"; do log "  $r"; done
-if [ "$DELETE_SOURCE" = 0 ]; then
-  log "VM sumber disimpan (terkunci 'migrate'). Setelah yakin, hapus di node asal:"
+if [ "$DELETE_SOURCE" = 0 ] && [ ${#MIGRATED[@]} -gt 0 ]; then
+  log "VM sumber ${MIGRATED[*]} disimpan (mati & terkunci 'migrate'). Setelah yakin, hapus di node asal:"
   log "  qm unlock <id> && qm destroy <id> --purge"
 fi
+exit "$FAILED"

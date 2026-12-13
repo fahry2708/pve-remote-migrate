@@ -114,6 +114,7 @@ Setelah selesai, hapus token di tujuan: `pveum user token remove root@pam migrat
 | `--online` | live migration (CPU harus kompatibel) |
 | `--delete-source` | hapus VM sumber setelah sukses |
 | `--no-start` | jangan start VM di tujuan |
+| `--start` | start VM di tujuan walaupun di asal sudah mati (default: hanya kalau tadinya running) |
 | `--force-stop` | `qm stop` kalau shutdown gagal |
 | `--shutdown-timeout N` / `--agent-timeout N` | default 180 detik |
 | `--dry-run` | hanya pengecekan |
@@ -132,11 +133,18 @@ Setelah selesai, hapus token di tujuan: `pveum user token remove root@pam migrat
 - `qm remote-migrate` **tidak mendukung VM dengan snapshot**; hapus snapshot dulu
   (`qm listsnapshot <id>`, `qm delsnapshot <id> <nama>`). ISO di CD-ROM juga harus
   dilepas: `qm set <id> --ide2 none,media=cdrom`.
+- **Windows** sering menolak shutdown ACPI (ada user login, sedang update).
+  Matikan dari dalam Windows lalu jalankan dengan `--start`, atau pakai `--online`
+  (didukung termasuk VM dengan TPM). Hindari `--force-stop` untuk Windows.
 - **Rollback**: matikan VM di tujuan, lalu di node asal `qm unlock <id> && qm start <id>`.
 - **Bersih-bersih** setelah semua OK, di node asal: `qm unlock <id> && qm destroy <id> --purge`.
 
 ## Changelog
 
+- **1.0.3**: opsi `--start`; ringkasan hanya menyebut VM yang benar-benar
+  dipindah; exit code 1 kalau ada yang gagal; tunggu guest agent dengan batas
+  waktu nyata (VM tanpa agent, mis. MikroTik CHR, tidak lagi menunggu ±5 menit);
+  pesan shutdown gagal menyarankan opsi (`--online`, matikan dari OS, `--force-stop`).
 - **1.0.2**: port bisa ditulis di target (`-t HOST:PORT`), opsi pendek `-p`
   untuk port SSH, validasi host/port.
 - **1.0.1**: pengecekan awal tambahan (snapshot, ISO terpasang, template/linked
