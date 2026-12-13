@@ -14,8 +14,10 @@ Dites pada PVE 9.1 → PVE 9.3 (AMD EPYC → Intel Xeon, offline).
 - **API token sementara otomatis** (`--ssh-token`): dibuat di tujuan lewat SSH dan
   dihapus lagi setelah selesai, jadi tidak ada token yang tertinggal.
 - Fingerprint sertifikat tujuan diambil otomatis.
-- Pengecekan awal sebelum menyentuh VM: VMID bentrok, storage tujuan, bridge,
-  VM terkunci, passthrough PCI/USB.
+- Pengecekan awal sebelum menyentuh VM (tidak ada VM yang dimatikan kalau ada
+  yang gagal): VMID bentrok, storage tujuan, bridge (termasuk hasil mapping `-b`),
+  VM terkunci, passthrough PCI/USB, serial/parallel device host, **snapshot**,
+  **ISO masih terpasang**, template / linked clone, job replication.
 - **VM sumber tidak dihapus** (default): dimatikan dan terkunci `migrate`, siap
   dipakai rollback.
 - Kalau migrasi gagal, VM di node asal dinyalakan lagi dan proses berhenti.
@@ -71,6 +73,15 @@ Di node asal:
 pve-remote-migrate -t 10.0.0.2 -s storage -k 'root@pam!migrate=SECRET' --screen 101
 ```
 
+Token juga bisa lewat environment supaya tidak tersimpan di history shell:
+
+```bash
+read -rs PRM_TOKEN && export PRM_TOKEN   # tempel: root@pam!migrate=SECRET
+pve-remote-migrate -t 10.0.0.2 -s storage --screen 101
+```
+
+Dengan `--screen`, token selalu diteruskan lewat environment (tidak tampil di `ps`).
+
 Setelah selesai, hapus token di tujuan: `pveum user token remove root@pam migrate`.
 
 ### Opsi
@@ -79,7 +90,7 @@ Setelah selesai, hapus token di tujuan: `pveum user token remove root@pam migrat
 |---|---|
 | `-t, --target HOST` | IP/hostname node tujuan (wajib) |
 | `-s, --storage NAME` | storage tujuan (wajib) |
-| `-k, --token TOKEN` | API token `user@realm!id=secret` |
+| `-k, --token TOKEN` | API token `user@realm!id=secret` (atau env `PRM_TOKEN`) |
 | `--ssh-token` | buat & hapus token sementara via SSH |
 | `-n, --node NAME` | nama node tujuan (default auto-detect) |
 | `-b, --bridge MAP` | `1` = nama bridge sama (default), atau `vmbr0:vmbr1,...` |
@@ -102,8 +113,18 @@ Setelah selesai, hapus token di tujuan: `pveum user token remove root@pam migrat
 - IP, MAC, dan konfigurasi cloud-init ikut pindah, jadi tidak perlu setting ulang jaringan,
   asal bridge/VLAN di tujuan sama.
 - VM dengan `cpu: host` sebaiknya selalu offline kalau CPU tujuan berbeda.
+- `qm remote-migrate` **tidak mendukung VM dengan snapshot**; hapus snapshot dulu
+  (`qm listsnapshot <id>`, `qm delsnapshot <id> <nama>`). ISO di CD-ROM juga harus
+  dilepas: `qm set <id> --ide2 none,media=cdrom`.
 - **Rollback**: matikan VM di tujuan, lalu di node asal `qm unlock <id> && qm start <id>`.
 - **Bersih-bersih** setelah semua OK, di node asal: `qm unlock <id> && qm destroy <id> --purge`.
+
+## Changelog
+
+- **1.0.1**: pengecekan awal tambahan (snapshot, ISO terpasang, template/linked
+  clone, replication, serial/parallel device, bridge hasil mapping `-b`); token
+  lewat env `PRM_TOKEN` dan tidak tampil di daftar proses saat `--screen`.
+- **1.0.0**: rilis pertama.
 
 ## Lisensi
 

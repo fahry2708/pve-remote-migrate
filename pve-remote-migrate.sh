@@ -7,7 +7,7 @@
 # https://github.com/fahry2708/pve-remote-migrate
 set -uo pipefail
 
-VERSION="1.0.0"
+VERSION="1.0.1"
 
 # ---------- default ----------
 TARGET=""            # IP/hostname node tujuan
@@ -15,7 +15,7 @@ TARGET_NODE=""       # nama node tujuan (auto-detect kalau kosong)
 TARGET_STORAGE=""    # storage tujuan (wajib)
 BRIDGE_MAP="1"       # 1 = nama bridge sama di tujuan, atau "vmbr0:vmbr1,vmbr2:vmbr2"
 API_PORT=8006
-TOKEN=""             # "user@realm!tokenid=secret" (kalau kosong & --ssh-token, dibuat otomatis)
+TOKEN="${PRM_TOKEN:-}" # "user@realm!tokenid=secret" (atau env PRM_TOKEN) (kalau kosong & --ssh-token, dibuat otomatis)
 SSH_TOKEN=0          # buat token sementara di tujuan lewat SSH, hapus setelah selesai
 SSH_PORT=22
 ONLINE=0
@@ -110,7 +110,12 @@ if [ "$USE_SCREEN" = 1 ] && [ -z "${STY:-}" ]; then
   command -v screen >/dev/null || die "screen belum terpasang (apt install screen)"
   NAME="pve-migrate-$(date +%H%M%S)"
   ARGS=()
-  for a in "${ORIG_ARGS[@]}"; do [ "$a" = "--screen" ] || ARGS+=("$a"); done
+  skip=0
+  for a in "${ORIG_ARGS[@]}"; do
+    [ $skip = 1 ] && { skip=0; continue; }
+    case "$a" in --screen) ;; -k|--token) skip=1 ;; *) ARGS+=("$a") ;; esac
+  done
+  export PRM_TOKEN="$TOKEN"   # token lewat env, tidak tampil di daftar proses screen
   if [ -z "$LOG" ]; then
     LOG="/var/log/pve-remote-migrate-$(date +%Y%m%d-%H%M%S).log"; ARGS+=(--log "$LOG")
   fi
@@ -196,11 +201,41 @@ for ID in "${VMIDS[@]}"; do
   if echo "$CONF" | grep -qE '^(hostpci|usb)[0-9]+:'; then
     log "[$ID] $NAME: punya passthrough PCI/USB — cek manual"; PRE_FAIL=1; continue
   fi
-  if [ "$BRIDGE_MAP" = 1 ]; then
-    for br in $(echo "$CONF" | grep -oE 'bridge=[^,]+' | cut -d= -f2 | sort -u); do
-      echo "$TARGET_BRIDGES" | grep -qx "$br" || { log "[$ID] $NAME: bridge $br tidak ada di tujuan (pakai -b)"; PRE_FAIL=1; }
-    done
+  if echo "$CONF" | grep -qE '^(serial|parallel)[0-9]+: /dev/'; then
+    log "[$ID] $NAME: serial/parallel memakai device host — lepas dulu"; PRE_FAIL=1; continue
   fi
+  # remote-migrate menolak VM dengan snapshot
+  SNAPS=$(qm listsnapshot "$ID" 2>/dev/null | grep -vc 'current' || true)
+  if [ "${SNAPS:-0}" -gt 0 ]; then
+    log "[$ID] $NAME: punya $SNAPS snapshot — hapus dulu (qm delsnapshot $ID <nama>)"; PRE_FAIL=1; continue
+  fi
+  # CD-ROM berisi ISO (bukan cloud-init / none) tidak bisa ikut dimigrasi
+  ISO=$(echo "$CONF" | grep -E 'media=cdrom' | grep -vE ': none,|cloudinit' | cut -d: -f1 | tr '\n' ' ')
+  if [ -n "$ISO" ]; then
+    log "[$ID] $NAME: ISO masih terpasang di $ISO— lepas dulu: qm set $ID --${ISO%% *} none,media=cdrom"; PRE_FAIL=1; continue
+  fi
+  # template / linked clone dari template
+  if echo "$CONF" | grep -q '^template: 1'; then
+    log "[$ID] $NAME: ini template — tidak didukung, migrasi manual (vzdump/restore)"; PRE_FAIL=1; continue
+  fi
+  if echo "$CONF" | grep -E '^(scsi|sata|ide|virtio|efidisk|tpmstate)[0-9]+:' | grep -qE 'base-[0-9]+-disk-[0-9]+[^,]*/'; then
+    log "[$ID] $NAME: linked clone dari template — tidak didukung, buat full clone dulu"; PRE_FAIL=1; continue
+  fi
+  # replication
+  if command -v pvesr >/dev/null && pvesr list 2>/dev/null | awk 'NR>1{print $1}' | grep -q "^$ID-"; then
+    log "[$ID] $NAME: punya job replication — hapus dulu (pvesr delete)"; PRE_FAIL=1; continue
+  fi
+  # bridge: cek bridge hasil mapping ada di tujuan
+  BRFAIL=0
+  for br in $(echo "$CONF" | grep -oE 'bridge=[^,]+' | cut -d= -f2 | sort -u); do
+    dst="$br"
+    if [ "$BRIDGE_MAP" != 1 ]; then
+      dst=$(echo "$BRIDGE_MAP" | tr ',' '\n' | awk -F: -v b="$br" '$1==b{print $2}')
+      [ -n "$dst" ] || { log "[$ID] $NAME: bridge $br tidak ada di mapping -b"; BRFAIL=1; continue; }
+    fi
+    echo "$TARGET_BRIDGES" | grep -qx "$dst" || { log "[$ID] $NAME: bridge $dst tidak ada di tujuan (pakai -b)"; BRFAIL=1; }
+  done
+  [ "$BRFAIL" = 0 ] || { PRE_FAIL=1; continue; }
   log "[$ID] $NAME: OK ($(qm status "$ID" | awk '{print $2}'))"
 done
 [ "$PRE_FAIL" = 0 ] || die "pengecekan awal gagal, tidak ada yang dimigrasi"
