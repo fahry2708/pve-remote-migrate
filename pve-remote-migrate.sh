@@ -7,7 +7,7 @@
 # https://github.com/fahry2708/pve-remote-migrate
 set -uo pipefail
 
-VERSION="1.0.1"
+VERSION="1.0.2"
 
 # ---------- default ----------
 TARGET=""            # IP/hostname node tujuan
@@ -38,7 +38,8 @@ Pemakaian (di node ASAL, sebagai root):
   $0 -t <ip-tujuan> -s <storage-tujuan> [opsi] VMID [VMID ...]
 
 Wajib:
-  -t, --target HOST        IP/hostname node tujuan
+  -t, --target HOST[:PORT] IP/hostname node tujuan, opsional dengan port API
+                           (mis. 10.0.0.2:2525; default port 8006)
   -s, --storage NAME       storage tujuan (mis. local, storage, local-lvm)
   Salah satu dari:
   -k, --token TOKEN        API token tujuan: 'root@pam!nama=SECRET'
@@ -49,8 +50,8 @@ Opsi:
   -n, --node NAME          nama node tujuan (default: auto-detect)
   -b, --bridge MAP         mapping bridge (default 1 = nama sama),
                            contoh: vmbr0:vmbr1,vmbr111:vmbr111
-      --api-port N         port API tujuan (default 8006)
-      --ssh-port N         port SSH tujuan untuk --ssh-token (default 22)
+      --api-port N         port API tujuan (default 8006; sama dengan HOST:PORT)
+  -p, --ssh-port N         port SSH tujuan untuk --ssh-token (default 22)
       --online             live migration (VM tetap jalan). HANYA untuk CPU
                            yang sama vendornya/kompatibel; default: offline
       --delete-source      hapus VM di node asal setelah sukses
@@ -67,6 +68,8 @@ Opsi:
 Contoh:
   $0 -t 10.0.0.2 -s storage --ssh-token --screen 101 102 103
   $0 -t 10.0.0.2 -s local -k 'root@pam!migrate=xxxx-xxxx' --dry-run 101
+  # API di port 2525, SSH di port 2222:
+  $0 -t 10.0.0.2:2525 -p 2222 -s storage --ssh-token --screen 101
 EOF
 }
 
@@ -82,7 +85,7 @@ while [ $# -gt 0 ]; do
     -k|--token) TOKEN="$2"; shift 2 ;;
     --ssh-token) SSH_TOKEN=1; shift ;;
     --api-port) API_PORT="$2"; shift 2 ;;
-    --ssh-port) SSH_PORT="$2"; shift 2 ;;
+    -p|--ssh-port) SSH_PORT="$2"; shift 2 ;;
     --online) ONLINE=1; shift ;;
     --delete-source) DELETE_SOURCE=1; shift ;;
     --no-start) START_TARGET=0; shift ;;
@@ -101,6 +104,13 @@ done
 [ "$(id -u)" = 0 ] || die "jalankan sebagai root"
 command -v qm >/dev/null || die "qm tidak ditemukan — jalankan di node Proxmox ASAL"
 [ -n "$TARGET" ] || die "-t/--target wajib"
+# HOST:PORT -> port API
+if [[ "$TARGET" =~ ^([^:]+):([0-9]+)$ ]]; then
+  TARGET="${BASH_REMATCH[1]}"; API_PORT="${BASH_REMATCH[2]}"
+fi
+[[ "$TARGET" =~ ^[A-Za-z0-9._-]+$ ]] || die "target tidak valid: $TARGET (pakai HOST atau HOST:PORT)"
+[[ "$API_PORT" =~ ^[0-9]+$ ]] && [ "$API_PORT" -ge 1 ] && [ "$API_PORT" -le 65535 ] || die "port API tidak valid: $API_PORT"
+[[ "$SSH_PORT" =~ ^[0-9]+$ ]] && [ "$SSH_PORT" -ge 1 ] && [ "$SSH_PORT" -le 65535 ] || die "port SSH tidak valid: $SSH_PORT"
 [ -n "$TARGET_STORAGE" ] || die "-s/--storage wajib"
 [ ${#VMIDS[@]} -gt 0 ] || die "minimal satu VMID"
 [ -n "$TOKEN" ] || [ "$SSH_TOKEN" = 1 ] || die "berikan -k/--token atau --ssh-token"
@@ -163,7 +173,7 @@ api() { # api METHOD PATH
 # ---------- pengecekan tujuan ----------
 FP=$(echo | openssl s_client -connect "$TARGET:$API_PORT" 2>/dev/null \
      | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
-[ -n "$FP" ] || die "tidak bisa mengambil fingerprint sertifikat https://$TARGET:$API_PORT"
+[ -n "$FP" ] || die "tidak bisa mengambil fingerprint https://$TARGET:$API_PORT — cek IP/port API (-t HOST:PORT / --api-port)"
 
 NODES_JSON=$(api GET /nodes)
 echo "$NODES_JSON" | grep -q '"node"' || die "API tujuan menolak token / tidak terjangkau: $NODES_JSON"
@@ -180,7 +190,7 @@ TARGET_BRIDGES=$(api GET "/nodes/$TARGET_NODE/network?type=any_bridge" | grep -o
 ENDPOINT="host=$TARGET,port=$API_PORT,apitoken=PVEAPIToken=$TOKEN,fingerprint=$FP"
 
 log "pve-remote-migrate v$VERSION"
-log "tujuan  : $TARGET (node $TARGET_NODE), storage $TARGET_STORAGE, bridge map $BRIDGE_MAP"
+log "tujuan  : $TARGET:$API_PORT (node $TARGET_NODE), storage $TARGET_STORAGE, bridge map $BRIDGE_MAP"
 log "mode    : $([ $ONLINE = 1 ] && echo online || echo offline), hapus sumber: $([ $DELETE_SOURCE = 1 ] && echo ya || echo tidak)$([ $DRY_RUN = 1 ] && echo ', DRY-RUN')"
 log "VM      : ${VMIDS[*]}"
 log "log     : $LOG"

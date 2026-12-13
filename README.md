@@ -58,6 +58,21 @@ screen -r pve-migrate-XXXXXX     # lepas: Ctrl-a d
 tail -f /var/log/pve-remote-migrate-*.log
 ```
 
+### Port tidak standar
+
+Kalau API Proxmox tujuan tidak di port 8006 (mis. di-NAT ke 2525), tulis port
+langsung di target. Port SSH (untuk `--ssh-token`) pakai `-p`:
+
+```bash
+# API di 2525
+pve-remote-migrate -t 10.0.0.2:2525 -s storage -k 'root@pam!migrate=SECRET' 101
+
+# API di 2525, SSH di 2222, token dibuat otomatis
+pve-remote-migrate -t 10.0.0.2:2525 -p 2222 -s storage --ssh-token --screen 101
+```
+
+`-t 10.0.0.2:2525` sama dengan `-t 10.0.0.2 --api-port 2525`.
+
 ### Token manual (tanpa SSH ke tujuan)
 
 Di **node tujuan**:
@@ -88,13 +103,14 @@ Setelah selesai, hapus token di tujuan: `pveum user token remove root@pam migrat
 
 | Opsi | Keterangan |
 |---|---|
-| `-t, --target HOST` | IP/hostname node tujuan (wajib) |
+| `-t, --target HOST[:PORT]` | IP/hostname node tujuan (wajib), opsional port API, mis. `10.0.0.2:2525` |
 | `-s, --storage NAME` | storage tujuan (wajib) |
 | `-k, --token TOKEN` | API token `user@realm!id=secret` (atau env `PRM_TOKEN`) |
 | `--ssh-token` | buat & hapus token sementara via SSH |
 | `-n, --node NAME` | nama node tujuan (default auto-detect) |
 | `-b, --bridge MAP` | `1` = nama bridge sama (default), atau `vmbr0:vmbr1,...` |
-| `--api-port N` / `--ssh-port N` | port API (8006) / SSH (22) tujuan |
+| `--api-port N` | port API tujuan (default 8006) |
+| `-p, --ssh-port N` | port SSH tujuan untuk `--ssh-token` (default 22) |
 | `--online` | live migration (CPU harus kompatibel) |
 | `--delete-source` | hapus VM sumber setelah sukses |
 | `--no-start` | jangan start VM di tujuan |
@@ -121,6 +137,8 @@ Setelah selesai, hapus token di tujuan: `pveum user token remove root@pam migrat
 
 ## Changelog
 
+- **1.0.2**: port bisa ditulis di target (`-t HOST:PORT`), opsi pendek `-p`
+  untuk port SSH, validasi host/port.
 - **1.0.1**: pengecekan awal tambahan (snapshot, ISO terpasang, template/linked
   clone, replication, serial/parallel device, bridge hasil mapping `-b`); token
   lewat env `PRM_TOKEN` dan tidak tampil di daftar proses saat `--screen`.
